@@ -6,6 +6,8 @@ export default function PreviewPanel({
   originalImg,
   processedImg,
   isProcessing,
+  processingElapsedSec,
+  onCancelProcessing,
   statusText,
   previewZoom,
   setPreviewZoom,
@@ -170,11 +172,26 @@ export default function PreviewPanel({
           )}
 
           {isProcessing && (
-            <div className="absolute inset-0 bg-zinc-950/80 backdrop-blur-sm flex flex-col items-center justify-center gap-3 z-30">
+            <div className="absolute inset-0 bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center gap-3 z-30 p-4 text-center">
               <div className="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin" />
-              <p className="text-xs font-medium text-amber-300">
-                Nano Banana đang tái tạo chi tiết...
-              </p>
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-amber-300">
+                  Nano Banana đang tái tạo chi tiết... ({processingElapsedSec || 0}s)
+                </p>
+                <p className="text-[11px] text-zinc-400 max-w-xs">
+                  {(processingElapsedSec || 0) >= 12
+                    ? 'Máy chủ Render gói miễn phí có thể đang đánh thức hoặc AI đang vẽ ảnh độ nét cao, vui lòng chờ thêm chút nhé.'
+                    : 'Đang nén tối ưu và gửi ảnh tới hệ thống Gemini AI.'}
+                </p>
+              </div>
+              {onCancelProcessing && (
+                <button
+                  onClick={onCancelProcessing}
+                  className="mt-1 px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-rose-600/80 border border-zinc-700 text-xs font-medium text-zinc-200 hover:text-white transition"
+                >
+                  ✕ Hủy xử lý
+                </button>
+              )}
             </div>
           )}
         </div>

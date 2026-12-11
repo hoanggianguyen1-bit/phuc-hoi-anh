@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { analyzePromptWithGemini, processImageWithGemini } from '../services/gemini.js';
 import { buildStudioPrompt } from '../services/promptBuilder.js';
 import { getDbStatus, query } from '../db/pool.js';
+import { AppError } from '../utils/appError.js';
 
 const router = Router();
 
@@ -43,7 +44,16 @@ router.post('/process', async (req, res, next) => {
   } = req.body || {};
 
   if (!imageDataUrl) {
-    return res.status(400).json({ ok: false, error: 'Thiếu dữ liệu ảnh đầu vào (imageDataUrl).' });
+    return next(
+      new AppError({
+        statusCode: 400,
+        code: 'MISSING_IMAGE',
+        category: 'user',
+        title: 'Chưa có ảnh đầu vào',
+        message: 'Bạn chưa chọn ảnh nào để xử lý AI.',
+        suggestion: 'Hãy chọn ảnh, kéo thả hoặc nhấn Ctrl+V ở mục "1. Ảnh đầu vào" rồi thử lại.',
+      })
+    );
   }
 
   const finalPrompt = buildStudioPrompt({ mode, options, customPrompt, overridePrompt });

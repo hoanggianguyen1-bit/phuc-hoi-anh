@@ -7,6 +7,7 @@ import { initDatabase } from './db/pool.js';
 import healthRouter from './routes/health.js';
 import aiRouter from './routes/ai.js';
 import jobsRouter from './routes/jobs.js';
+import { AppError, normalizeError } from './utils/appError.js';
 
 const app = express();
 
@@ -39,18 +40,44 @@ app.use('/api/health', healthRouter);
 app.use('/api/ai', aiRouter);
 app.use('/api', jobsRouter);
 
-// Global error handler
+// 404 cho route không tồn tại
+app.use((req, _res, next) => {
+  next(
+    new AppError({
+      statusCode: 404,
+      code: 'ROUTE_NOT_FOUND',
+      category: 'user',
+      title: 'Đường dẫn API không tồn tại',
+      message: `Không tìm thấy endpoint ${req.method} ${req.originalUrl}.`,
+      suggestion: 'Kiểm tra lại biến VITE_API_URL hoặc tải lại trang.',
+    })
+  );
+});
+
+// Global error handler — luôn trả cấu trúc chuẩn cho Frontend hiển thị rõ nguyên nhân & cách khắc phục
 app.use((err, _req, res, _next) => {
-  const status = err.statusCode || err.status || (err.type === 'entity.too.large' ? 413 : 500);
-  const message =
-    status === 413
-      ? 'Dung lượng ảnh quá lớn vượt giới hạn truyền tải. Hãy thử ảnh nhỏ hơn hoặc tải lại trang.'
-      : err.message || 'Lỗi máy chủ nội bộ.';
-  console.error(`[Error ${status}]`, message);
-  res.status(status).json({
+  const appErr = normalizeError(err);
+  const timestamp = new Date().toISOString();
+  console.error(`[Error ${appErr.statusCode}] [${appErr.code}]`, appErr.message, appErr.details || '');
+  res.status(appErr.statusCode).json({
     ok: false,
-    error: message,
+    code: appErr.code,
+    category: appErr.category,
+    title: appErr.title,
+    error: appErr.message,
+    suggestion: appErr.suggestion,
+    details: appErr.details,
+    status: appErr.statusCode,
+    timestamp,
   });
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process] Unhandled Rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Process] Uncaught Exception:', err);
 });
 
 async function bootstrap() {

@@ -1,22 +1,105 @@
 import { env } from '../config/env.js';
 import { buildStudioPrompt } from './promptBuilder.js';
+import { AppError, classifyGeminiHttpError } from '../utils/appError.js';
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']);
 
 export function parseDataUrl(dataUrl) {
   if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
-    throw new Error('Dữ liệu ảnh không hợp lệ (cần định dạng data URL base64).');
+    throw new AppError({
+      statusCode: 400,
+      code: 'INVALID_IMAGE_FORMAT',
+      category: 'user',
+      title: 'Định dạng ảnh không hợp lệ',
+      message: 'Dữ liệu ảnh gửi lên không đúng chuẩn Data URL (base64).',
+      suggestion: 'Vui lòng chọn lại file ảnh JPG, PNG hoặc WEBP từ máy của bạn.',
+    });
   }
+
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
   if (!match) {
-    throw new Error('Không thể giải mã chuỗi base64 của ảnh.');
+    throw new AppError({
+      statusCode: 400,
+      code: 'CORRUPTED_IMAGE_DATA',
+      category: 'user',
+      title: 'Dữ liệu ảnh bị hỏng',
+      message: 'Không thể giải mã nội dung ảnh base64.',
+      suggestion: 'Hãy tải lại ảnh gốc hoặc chụp màn hình rồi dán Ctrl+V.',
+    });
   }
-  return { mimeType: match[1], base64Data: match[2] };
+
+  const mimeType = match[1].toLowerCase();
+  if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+    throw new AppError({
+      statusCode: 400,
+      code: 'UNSUPPORTED_IMAGE_TYPE',
+      category: 'user',
+      title: 'Định dạng file chưa hỗ trợ',
+      message: `Hệ thống chưa hỗ trợ định dạng "${mimeType}".`,
+      suggestion: 'Vui lòng chuyển ảnh sang định dạng JPG, PNG hoặc WEBP trước khi tải lên.',
+    });
+  }
+
+  return { mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType, base64Data: match[2] };
 }
 
 function resolveApiKey(overrideKey) {
   const key = (overrideKey && String(overrideKey).trim()) || env.geminiApiKey;
   return key || '';
+}
+
+async function fetchGeminiJson(endpoint, payload, timeoutMs, model) {
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new AppError({
+        statusCode: 504,
+        code: 'GEMINI_TIMEOUT',
+        category: 'system',
+        title: 'AI xử lý quá thời gian cho phép',
+        message: `Mô hình ${model} không phản hồi sau ${Math.round(timeoutMs / 1000)} giây.`,
+        suggestion: 'Nhấn "Thử lại" — đôi khi máy chủ Google AI đang quá tải tạm thời.',
+        details: err.message,
+      });
+    }
+    throw new AppError({
+      statusCode: 502,
+      code: 'GEMINI_NETWORK_ERROR',
+      category: 'system',
+      title: 'Không kết nối được tới máy chủ Google AI',
+      message: 'Backend không thể gửi yêu cầu tới generativelanguage.googleapis.com.',
+      suggestion: 'Thử lại sau vài giây.',
+      details: err.message,
+    });
+  }
+
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    throw new AppError({
+      statusCode: 502,
+      code: 'GEMINI_BAD_RESPONSE',
+      category: 'system',
+      title: 'Phản hồi từ AI không hợp lệ',
+      message: `Máy chủ Gemini trả về dữ liệu không đúng định dạng JSON (HTTP ${response.status}).`,
+      suggestion: 'Vui lòng thử lại sau vài giây.',
+    });
+  }
+
+  if (!response.ok) {
+    throw classifyGeminiHttpError(response.status, data.error?.message || '', model);
+  }
+
+  return data;
 }
 
 export async function analyzePromptWithGemini({
@@ -32,7 +115,6 @@ export async function analyzePromptWithGemini({
   const apiKey = resolveApiKey(apiKeyOverride);
   const model = (visionModelOverride && visionModelOverride.trim()) || env.geminiVisionModel;
 
-  // Fallback phân tích thông minh nếu chưa cấu hình GEMINI_API_KEY
   if (!apiKey) {
     const dimText =
       imgMeta?.width && imgMeta?.height
@@ -77,22 +159,18 @@ Keep exact facial identity strictly preserved. Do not wrap JSON in markdown fenc
   }
 
   const endpoint = `${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const data = await fetchGeminiJson(
+    endpoint,
+    {
       contents: [{ parts }],
       generationConfig: {
         temperature: 0.3,
         responseMimeType: 'application/json',
       },
-    }),
-  });
-
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.error?.message || `Gemini Vision trả về lỗi HTTP ${response.status}`);
-  }
+    },
+    35000,
+    model
+  );
 
   const rawText = data.candidates?.[0]?.content?.parts
     ?.map((p) => p.text || '')
@@ -141,21 +219,23 @@ export async function processImageWithGemini({
 }) {
   const apiKey = resolveApiKey(apiKeyOverride);
   if (!apiKey) {
-    const err = new Error(
-      'Chưa cấu hình GEMINI_API_KEY trên server (backend/.env) hoặc trong Cài đặt API.'
-    );
-    err.statusCode = 400;
-    throw err;
+    throw new AppError({
+      statusCode: 400,
+      code: 'GEMINI_KEY_MISSING',
+      category: 'user',
+      title: 'Chưa cấu hình Gemini API Key',
+      message: 'Chưa tìm thấy GEMINI_API_KEY trên máy chủ hoặc trong phiên làm việc của bạn.',
+      suggestion: 'Mở nút ⚙️ Cấu hình ở góc trên để nhập API Key, hoặc thêm GEMINI_API_KEY vào Render.',
+    });
   }
 
   const model = (imageModelOverride && imageModelOverride.trim()) || env.geminiImageModel;
   const { mimeType, base64Data } = parseDataUrl(imageDataUrl);
   const endpoint = `${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const data = await fetchGeminiJson(
+    endpoint,
+    {
       contents: [
         {
           parts: [
@@ -167,29 +247,46 @@ export async function processImageWithGemini({
       generationConfig: {
         responseModalities: ['TEXT', 'IMAGE'],
       },
-    }),
-  });
+    },
+    95000,
+    model
+  );
 
-  const data = await response.json();
-  if (!response.ok) {
-    const err = new Error(
-      data.error?.message || `Không thể kết nối mô hình ${model} (HTTP ${response.status})`
-    );
-    err.statusCode = response.status >= 400 && response.status < 600 ? response.status : 502;
-    throw err;
+  const candidate = data.candidates?.[0];
+  const blockReason = data.promptFeedback?.blockReason || candidate?.finishReason;
+
+  if (
+    blockReason &&
+    ['SAFETY', 'IMAGE_SAFETY', 'PROHIBITED_CONTENT', 'RECITATION', 'BLOCKLIST'].includes(
+      String(blockReason).toUpperCase()
+    )
+  ) {
+    throw new AppError({
+      statusCode: 422,
+      code: 'GEMINI_SAFETY_BLOCKED',
+      category: 'user',
+      title: 'Yêu cầu bị bộ lọc an toàn của AI từ chối',
+      message: `Ảnh hoặc nội dung ghi chú chạm bộ lọc an toàn của Google Gemini (${blockReason}).`,
+      suggestion: 'Thử viết lại ghi chú trung tính hơn, hoặc dùng ảnh chân dung rõ mặt và không chứa nội dung nhạy cảm.',
+      details: `finishReason=${blockReason}`,
+    });
   }
 
-  const parts = data.candidates?.[0]?.content?.parts || [];
+  const parts = candidate?.content?.parts || [];
   const imgPart = parts.find((p) => p.inlineData?.data);
   if (!imgPart) {
-    const textReply = parts.map((p) => p.text).filter(Boolean).join(' ');
-    const err = new Error(
-      textReply
-        ? `Mô hình không trả về ảnh: ${textReply}`
-        : 'Mô hình chưa trả về dữ liệu ảnh. Hãy thử lại hoặc kiểm tra tên model.'
-    );
-    err.statusCode = 502;
-    throw err;
+    const textReply = parts.map((p) => p.text).filter(Boolean).join(' ').trim();
+    throw new AppError({
+      statusCode: 502,
+      code: 'GEMINI_NO_IMAGE',
+      category: 'system',
+      title: 'AI không trả về dữ liệu ảnh',
+      message: textReply
+        ? `Mô hình chỉ phản hồi văn bản thay vì xuất ảnh: "${textReply.slice(0, 220)}"`
+        : 'Mô hình AI hoàn tất nhưng không kèm theo ảnh kết quả.',
+      suggestion: 'Nhấn "Thử lại" hoặc rút gọn phần ghi chú rồi chạy lại.',
+      details: `finishReason=${candidate?.finishReason || 'UNKNOWN'}`,
+    });
   }
 
   const outMime = imgPart.inlineData.mimeType || 'image/png';

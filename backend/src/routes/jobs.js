@@ -1,8 +1,23 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { getDbStatus, query } from '../db/pool.js';
+import { AppError } from '../utils/appError.js';
 
 const router = Router();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertValidUuid(id) {
+  if (!UUID_REGEX.test(String(id || ''))) {
+    throw new AppError({
+      statusCode: 400,
+      code: 'INVALID_ID',
+      category: 'user',
+      title: 'Mã bản ghi không hợp lệ',
+      message: `ID "${id}" không đúng chuẩn UUID.`,
+      suggestion: 'Làm mới lại danh sách lịch sử rồi chọn lại bản ghi.',
+    });
+  }
+}
 
 // Lấy danh sách lịch sử xử lý ảnh (không trả ảnh base64 nặng ở list, chỉ trả processed_image cho thumbnail nếu yêu cầu)
 router.get('/jobs', async (req, res, next) => {
@@ -47,6 +62,7 @@ router.get('/jobs', async (req, res, next) => {
 router.get('/jobs/:id', async (req, res, next) => {
   try {
     const { id } = req.params;
+    assertValidUuid(id);
     const result = await query(
       `SELECT id, mode, original_filename, original_width, original_height,
               options, custom_prompt, final_prompt, original_image, processed_image,
@@ -56,7 +72,14 @@ router.get('/jobs/:id', async (req, res, next) => {
       [id]
     );
     if (!result.rows.length) {
-      return res.status(404).json({ ok: false, error: 'Không tìm thấy lịch sử ảnh này.' });
+      throw new AppError({
+        statusCode: 404,
+        code: 'JOB_NOT_FOUND',
+        category: 'user',
+        title: 'Không tìm thấy lịch sử ảnh',
+        message: 'Bản ghi ảnh này có thể đã bị xóa trước đó.',
+        suggestion: 'Nhấn nút làm mới (↻) trong mục Lịch sử để cập nhật danh sách.',
+      });
     }
     res.json({ ok: true, job: result.rows[0] });
   } catch (err) {
@@ -68,9 +91,17 @@ router.get('/jobs/:id', async (req, res, next) => {
 router.delete('/jobs/:id', async (req, res, next) => {
   try {
     const { id } = req.params;
+    assertValidUuid(id);
     const result = await query('DELETE FROM photo_jobs WHERE id = $1 RETURNING id', [id]);
     if (!result.rows.length) {
-      return res.status(404).json({ ok: false, error: 'Không tìm thấy lịch sử ảnh để xóa.' });
+      throw new AppError({
+        statusCode: 404,
+        code: 'JOB_NOT_FOUND',
+        category: 'user',
+        title: 'Không tìm thấy bản ghi để xóa',
+        message: 'Bản ghi lịch sử ảnh này không còn tồn tại trong cơ sở dữ liệu.',
+        suggestion: 'Làm mới danh sách lịch sử để đồng bộ lại.',
+      });
     }
     res.json({ ok: true, deletedId: id });
   } catch (err) {

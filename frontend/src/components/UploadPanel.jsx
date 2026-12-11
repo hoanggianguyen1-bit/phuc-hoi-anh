@@ -6,6 +6,7 @@ export default function UploadPanel({
   fileInputRef,
   onLoadFile,
   onRotate,
+  onInvalidDrop,
 }) {
   return (
     <div className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-3">
@@ -43,7 +44,12 @@ export default function UploadPanel({
         onDrop={(e) => {
           e.preventDefault();
           const f = e.dataTransfer?.files?.[0];
-          if (f && f.type.startsWith('image/')) onLoadFile(f);
+          if (!f) return;
+          if (!f.type.startsWith('image/')) {
+            onInvalidDrop?.(f);
+            return;
+          }
+          onLoadFile(f);
         }}
         className="border-2 border-dashed border-zinc-700 hover:border-amber-500/70 rounded-xl p-5 text-center cursor-pointer transition bg-zinc-950/50"
       >
