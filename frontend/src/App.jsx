@@ -18,6 +18,7 @@ import {
 import {
   rotateDataUrl,
   getCroppedSource,
+  prepareImageForApi,
   downloadHighResImage,
   exportIdPrintSheet,
 } from './utils/imageUtils.js';
@@ -168,9 +169,12 @@ export default function App() {
       const croppedPreview = originalImg
         ? await getCroppedSource(originalImg, { mode, idSize, cropZoom, cropOffsetY })
         : null;
+      const optimizedPreview = croppedPreview
+        ? await prepareImageForApi(croppedPreview, { maxDimension: 1024, quality: 0.82 })
+        : null;
       const res = await analyzePromptApi(
         {
-          imageDataUrl: croppedPreview,
+          imageDataUrl: optimizedPreview,
           mode,
           options: getCurrentOptions(),
           customPrompt,
@@ -202,11 +206,14 @@ export default function App() {
         cropZoom,
         cropOffsetY,
       });
+      const optimizedInput = await prepareImageForApi(croppedInput, {
+        maxDimension: 2048,
+        quality: 0.9,
+      });
 
       const res = await processImageApi(
         {
-          imageDataUrl: croppedInput,
-          originalImageDataUrl: croppedInput,
+          imageDataUrl: optimizedInput,
           mode,
           options: getCurrentOptions(),
           customPrompt,

@@ -24,8 +24,8 @@ app.use(
 );
 
 app.use(morgan(env.nodeEnv === 'production' ? 'combined' : 'dev'));
-app.use(express.json({ limit: '30mb' }));
-app.use(express.urlencoded({ extended: true, limit: '30mb' }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 app.get('/', (_req, res) => {
   res.json({
@@ -41,11 +41,15 @@ app.use('/api', jobsRouter);
 
 // Global error handler
 app.use((err, _req, res, _next) => {
-  const status = err.statusCode || 500;
-  console.error(`[Error ${status}]`, err.message);
+  const status = err.statusCode || err.status || (err.type === 'entity.too.large' ? 413 : 500);
+  const message =
+    status === 413
+      ? 'Dung lượng ảnh quá lớn vượt giới hạn truyền tải. Hãy thử ảnh nhỏ hơn hoặc tải lại trang.'
+      : err.message || 'Lỗi máy chủ nội bộ.';
+  console.error(`[Error ${status}]`, message);
   res.status(status).json({
     ok: false,
-    error: err.message || 'Lỗi máy chủ nội bộ.',
+    error: message,
   });
 });
 

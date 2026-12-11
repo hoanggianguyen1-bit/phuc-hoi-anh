@@ -73,7 +73,35 @@ export async function getCroppedSource(dataUrl, { mode, idSize, cropZoom, cropOf
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/png');
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
+
+// Nén & giới hạn độ phân giải hợp lý trước khi gửi lên Backend/Gemini để tránh lỗi 413 Payload Too Large
+export async function prepareImageForApi(dataUrl, { maxDimension = 2048, quality = 0.9 } = {}) {
+  if (!dataUrl) return dataUrl;
+  const img = await loadImage(dataUrl);
+
+  let targetW = img.width;
+  let targetH = img.height;
+  const longest = Math.max(targetW, targetH);
+
+  if (longest > maxDimension) {
+    const ratio = maxDimension / longest;
+    targetW = Math.max(1, Math.round(targetW * ratio));
+    targetH = Math.max(1, Math.round(targetH * ratio));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  return canvas.toDataURL('image/jpeg', quality);
 }
 
 // Vẽ ảnh theo chế độ object-fit: cover để không bao giờ bị kéo dãn/méo mặt khi xuất khổ in
