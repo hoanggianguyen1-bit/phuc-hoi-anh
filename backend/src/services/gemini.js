@@ -185,6 +185,7 @@ Keep exact facial identity strictly preserved. Do not wrap JSON in markdown fenc
       summary: 'Đã tối ưu prompt chuẩn Studio dựa trên cấu hình hiện tại.',
       recommendations: [],
       promptEn: fallbackPrompt,
+      usageMetadata: data.usageMetadata || null,
     };
   }
 
@@ -198,6 +199,7 @@ Keep exact facial identity strictly preserved. Do not wrap JSON in markdown fenc
       summary: parsed.summary || 'Đã phân tích ảnh và tối ưu lệnh xử lý chuẩn Studio.',
       recommendations: Array.isArray(parsed.recommendations) ? parsed.recommendations.slice(0, 3) : [],
       promptEn: (parsed.promptEn && String(parsed.promptEn).trim()) || fallbackPrompt,
+      usageMetadata: data.usageMetadata || null,
     };
   } catch {
     return {
@@ -207,6 +209,7 @@ Keep exact facial identity strictly preserved. Do not wrap JSON in markdown fenc
       summary: 'Đã tối ưu lệnh AI từ Gemini Vision.',
       recommendations: [],
       promptEn: rawText || fallbackPrompt,
+      usageMetadata: data.usageMetadata || null,
     };
   }
 }
@@ -293,5 +296,129 @@ export async function processImageWithGemini({
   return {
     imageDataUrl: `data:${outMime};base64,${imgPart.inlineData.data}`,
     modelUsed: model,
+    usageMetadata: data.usageMetadata || null,
   };
+}
+
+export async function checkGeminiApiKey({ apiKeyOverride, imageModelOverride, probeImage = true }) {
+  const apiKey = resolveApiKey(apiKeyOverride);
+  const imageModel = (imageModelOverride && imageModelOverride.trim()) || env.geminiImageModel;
+
+  if (!apiKey) {
+    return {
+      valid: false,
+      quotaStatus: 'missing',
+      imageSupported: false,
+      imageModel,
+      message: 'Chưa có Gemini API Key nào được cấu hình.',
+      retryAfterMs: null,
+    };
+  }
+
+  // Bước 1: Kiểm tra key hợp lệ qua danh sách model (không tốn token)
+  let modelsRes;
+  try {
+    modelsRes = await fetch(
+      `${GEMINI_BASE_URL}?key=${encodeURIComponent(apiKey)}`,
+      { signal: AbortSignal.timeout(15000) }
+    );
+  } catch (err) {
+    throw new AppError({
+      statusCode: 502,
+      code: 'GEMINI_NETWORK_ERROR',
+      category: 'system',
+      title: 'Không kết nối được tới Google AI Studio',
+      message: 'Không thể kiểm tra API Key do lỗi kết nối mạng từ máy chủ.',
+      suggestion: 'Thử lại sau vài giây.',
+      details: err.message,
+    });
+  }
+
+  const modelsData = await modelsRes.json().catch(() => ({}));
+  if (!modelsRes.ok) {
+    return {
+      valid: false,
+      quotaStatus: 'invalid',
+      imageSupported: false,
+      imageModel,
+      message: modelsData.error?.message || `API Key bị từ chối (HTTP ${modelsRes.status}).`,
+      retryAfterMs: null,
+    };
+  }
+
+  const availableModels = (modelsData.models || []).map((m) =>
+    String(m.name || '').replace(/^models\//, '')
+  );
+  const hasImageModel = availableModels.includes(imageModel);
+
+  if (!probeImage) {
+    return {
+      valid: true,
+      quotaStatus: 'ok',
+      imageSupported: hasImageModel,
+      imageModel,
+      message: 'API Key hợp lệ.',
+      retryAfterMs: null,
+    };
+  }
+
+  // Bước 2: Kiểm tra nhanh xem key có quota cho model tạo ảnh (Free Tier limit: 0 hay Paid Tier)
+  try {
+    const probeEndpoint = `${GEMINI_BASE_URL}/${encodeURIComponent(imageModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const probeRes = await fetch(probeEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: 'Reply with OK' }] }],
+        generationConfig: { maxOutputTokens: 4 },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const probeData = await probeRes.json().catch(() => ({}));
+
+    if (probeRes.ok) {
+      return {
+        valid: true,
+        quotaStatus: 'ok',
+        imageSupported: true,
+        imageModel,
+        message: `Key hoạt động tốt — đã mở quota cho model ảnh ${imageModel}.`,
+        retryAfterMs: null,
+      };
+    }
+
+    const errMsg = probeData.error?.message || `HTTP ${probeRes.status}`;
+    const lower = errMsg.toLowerCase();
+
+    if (probeRes.status === 429) {
+      const isFreeZero = lower.includes('free_tier') && lower.includes('limit: 0');
+      return {
+        valid: true,
+        quotaStatus: isFreeZero ? 'free_tier_blocked' : 'rate_limited',
+        imageSupported: false,
+        imageModel,
+        message: isFreeZero
+          ? `Key hợp lệ nhưng đang ở Free Tier (limit: 0 cho ${imageModel}). Cần bật Billing hoặc đổi sang key trả phí.`
+          : `Key hợp lệ nhưng đang bị chạm giới hạn tốc độ / quota (HTTP 429).`,
+        rawError: errMsg,
+      };
+    }
+
+    return {
+      valid: true,
+      quotaStatus: 'unknown',
+      imageSupported: hasImageModel,
+      imageModel,
+      message: errMsg,
+      rawError: errMsg,
+    };
+  } catch (err) {
+    return {
+      valid: true,
+      quotaStatus: 'unknown',
+      imageSupported: hasImageModel,
+      imageModel,
+      message: `Key hợp lệ nhưng kiểm tra quota bị timeout: ${err.message}`,
+    };
+  }
 }

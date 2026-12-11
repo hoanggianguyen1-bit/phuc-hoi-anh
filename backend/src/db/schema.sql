@@ -32,3 +32,24 @@ CREATE TABLE IF NOT EXISTS prompt_presets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_prompt_presets_mode ON prompt_presets (mode);
+
+CREATE TABLE IF NOT EXISTS api_key_usage (
+  key_fingerprint VARCHAR(64) PRIMARY KEY,
+  key_label VARCHAR(40) NOT NULL DEFAULT 'server-default',
+  total_requests INTEGER NOT NULL DEFAULT 0,
+  image_requests INTEGER NOT NULL DEFAULT 0,
+  vision_requests INTEGER NOT NULL DEFAULT 0,
+  today_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  today_requests INTEGER NOT NULL DEFAULT 0,
+  today_image_requests INTEGER NOT NULL DEFAULT 0,
+  prompt_tokens BIGINT NOT NULL DEFAULT 0,
+  output_tokens BIGINT NOT NULL DEFAULT 0,
+  total_tokens BIGINT NOT NULL DEFAULT 0,
+  estimated_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+  quota_status VARCHAR(32) NOT NULL DEFAULT 'unknown',
+  last_error TEXT,
+  retry_after TIMESTAMPTZ,
+  daily_limit_hint INTEGER NOT NULL DEFAULT 50,
+  last_used_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

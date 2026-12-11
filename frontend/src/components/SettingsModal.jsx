@@ -79,7 +79,7 @@ export default function SettingsModal({ open, onClose, health, clientConfig, onS
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="AIza... (chỉ lưu trong session trình duyệt)"
+                placeholder="AIza... hoặc AQ... (lưu bền trên trình duyệt này)"
                 className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-amber-500"
               />
               <p className="text-[10px] text-zinc-500 mt-1">

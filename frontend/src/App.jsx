@@ -8,6 +8,7 @@ import PreviewPanel from './components/PreviewPanel.jsx';
 import HistoryDrawer from './components/HistoryDrawer.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import ErrorAlert from './components/ErrorAlert.jsx';
+import ApiKeyUsageCard from './components/ApiKeyUsageCard.jsx';
 import {
   fetchHealth,
   analyzePromptApi,
@@ -15,6 +16,9 @@ import {
   fetchJobsApi,
   fetchJobDetailApi,
   deleteJobApi,
+  fetchApiUsageApi,
+  checkApiKeyApi,
+  updateUsageLimitApi,
 } from './services/api.js';
 import {
   rotateDataUrl,
@@ -25,16 +29,29 @@ import {
 } from './utils/imageUtils.js';
 import { createUserError, createSystemError, normalizeClientError } from './utils/errorHelper.js';
 
-const SESSION_CONFIG_KEY = 'studio_ai_client_config';
+const CLIENT_CONFIG_KEY = 'studio_ai_client_config_v2';
+const SAVED_KEYS_STORAGE = 'studio_ai_saved_keys_v1';
 const MAX_UPLOAD_MB = 50;
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'];
 
-function readSessionConfig() {
+function readClientConfig() {
   try {
-    const raw = sessionStorage.getItem(SESSION_CONFIG_KEY);
+    const raw =
+      localStorage.getItem(CLIENT_CONFIG_KEY) ||
+      sessionStorage.getItem('studio_ai_client_config');
     return raw ? JSON.parse(raw) : { apiKey: '', imageModel: '', visionModel: '' };
   } catch {
     return { apiKey: '', imageModel: '', visionModel: '' };
+  }
+}
+
+function readSavedKeys() {
+  try {
+    const raw = localStorage.getItem(SAVED_KEYS_STORAGE);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 
@@ -89,7 +106,12 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [loadingJobId, setLoadingJobId] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [clientConfig, setClientConfig] = useState(readSessionConfig);
+  const [clientConfig, setClientConfig] = useState(readClientConfig);
+  const [savedKeys, setSavedKeys] = useState(readSavedKeys);
+  const [apiUsage, setApiUsage] = useState(null);
+  const [keyPanelExpanded, setKeyPanelExpanded] = useState(false);
+  const [isCheckingKey, setIsCheckingKey] = useState(false);
+  const [checkResult, setCheckResult] = useState(null);
 
   const fileInputRef = useRef(null);
   const abortControllerRef = useRef(null);
@@ -170,9 +192,22 @@ export default function App() {
     }
   }, [reportError]);
 
+  const refreshUsage = useCallback(async (configOverride) => {
+    try {
+      const res = await fetchApiUsageApi(configOverride ?? clientConfig);
+      if (res?.usage) setApiUsage(res.usage);
+    } catch {
+      // Bỏ qua nếu backend đang khởi động
+    }
+  }, [clientConfig]);
+
   useEffect(() => {
     refreshHealthAndJobs();
   }, [refreshHealthAndJobs]);
+
+  useEffect(() => {
+    refreshUsage(clientConfig);
+  }, [clientConfig, refreshUsage]);
 
   const loadFile = useCallback((file) => {
     if (!file) return;
@@ -342,8 +377,10 @@ export default function App() {
         controller.signal
       );
       setPromptAnalysis(res.analysis);
+      if (res.usage) setApiUsage(res.usage);
     } catch (err) {
       reportError(err, 'Không thể phân tích & tối ưu Prompt', handleAnalyzePrompt);
+      refreshUsage();
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -415,6 +452,7 @@ export default function App() {
       }
 
       setProcessedImg(res.processedImage);
+      if (res.usage) setApiUsage(res.usage);
       setComparePos(50);
       setStatusText(
         res.savedToDb
@@ -428,6 +466,7 @@ export default function App() {
       setStatusText(
         normalized.code === 'USER_ABORTED' ? 'Đã hủy xử lý' : `Lỗi: ${normalized.code}`
       );
+      refreshUsage();
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -540,13 +579,88 @@ export default function App() {
     }
   };
 
-  const handleSaveClientConfig = (next) => {
+  const persistClientConfig = (next) => {
     setClientConfig(next);
+    try {
+      localStorage.setItem(CLIENT_CONFIG_KEY, JSON.stringify(next));
+    } catch (err) {
+      reportError(err, 'Không lưu được cấu hình vào trình duyệt');
+    }
+  };
+
+  const persistSavedKeys = (nextList) => {
+    setSavedKeys(nextList);
+    try {
+      localStorage.setItem(SAVED_KEYS_STORAGE, JSON.stringify(nextList));
+    } catch {
+      // Ignore quota error
+    }
+  };
+
+  const handleCheckKey = async (configOverride) => {
+    setIsCheckingKey(true);
+    setCheckResult(null);
     setAppError(null);
     try {
-      sessionStorage.setItem(SESSION_CONFIG_KEY, JSON.stringify(next));
+      const res = await checkApiKeyApi(configOverride ?? clientConfig);
+      if (res?.usage) setApiUsage(res.usage);
+      if (res?.check) setCheckResult(res.check);
     } catch (err) {
-      reportError(err, 'Không lưu được cấu hình vào phiên trình duyệt');
+      reportError(err, 'Không thể kiểm tra API Key', () => handleCheckKey(configOverride));
+    } finally {
+      setIsCheckingKey(false);
+    }
+  };
+
+  const handleApplyKey = (rawKey, label = '') => {
+    const cleaned = rawKey.trim();
+    if (!cleaned) return;
+    const nextConfig = { ...clientConfig, apiKey: cleaned };
+    persistClientConfig(nextConfig);
+
+    const existingIdx = savedKeys.findIndex((item) => item.key === cleaned);
+    const nextLabel = label || (existingIdx >= 0 ? savedKeys[existingIdx].label : `Key #${savedKeys.length + 1}`);
+    const nextList =
+      existingIdx >= 0
+        ? savedKeys.map((item, idx) => (idx === existingIdx ? { ...item, label: nextLabel } : item))
+        : [{ key: cleaned, label: nextLabel, addedAt: new Date().toISOString() }, ...savedKeys].slice(0, 10);
+    persistSavedKeys(nextList);
+
+    // Tự động kiểm tra ngay quota của key vừa dán
+    handleCheckKey(nextConfig);
+  };
+
+  const handleUseServerKey = () => {
+    const nextConfig = { ...clientConfig, apiKey: '' };
+    persistClientConfig(nextConfig);
+    setCheckResult(null);
+    refreshUsage(nextConfig);
+  };
+
+  const handleRemoveSavedKey = (keyToRemove) => {
+    const nextList = savedKeys.filter((item) => item.key !== keyToRemove);
+    persistSavedKeys(nextList);
+    if (clientConfig.apiKey === keyToRemove) {
+      handleUseServerKey();
+    }
+  };
+
+  const handleUpdateDailyLimit = async (limitVal) => {
+    try {
+      const res = await updateUsageLimitApi(limitVal, clientConfig);
+      if (res?.usage) setApiUsage(res.usage);
+    } catch (err) {
+      reportError(err, 'Không lưu được mốc cảnh báo ngày');
+    }
+  };
+
+  const handleSaveClientConfig = (next) => {
+    setAppError(null);
+    persistClientConfig(next);
+    if (next.apiKey) {
+      handleApplyKey(next.apiKey);
+    } else {
+      refreshUsage(next);
     }
   };
 
@@ -578,6 +692,21 @@ export default function App() {
         </div>
       )}
 
+      <ApiKeyUsageCard
+        clientConfig={clientConfig}
+        savedKeys={savedKeys}
+        usage={apiUsage}
+        isCheckingKey={isCheckingKey}
+        checkResult={checkResult}
+        expanded={keyPanelExpanded}
+        setExpanded={setKeyPanelExpanded}
+        onApplyKey={handleApplyKey}
+        onUseServerKey={handleUseServerKey}
+        onRemoveSavedKey={handleRemoveSavedKey}
+        onCheckKey={() => handleCheckKey()}
+        onUpdateDailyLimit={handleUpdateDailyLimit}
+      />
+
       {appError && (
         <div className="max-w-7xl w-full mx-auto px-4 pt-3">
           <ErrorAlert
@@ -585,6 +714,7 @@ export default function App() {
             onClose={() => setAppError(null)}
             onRetry={lastRetryActionRef.current ? handleRetryLastAction : null}
             onOpenSettings={() => setSettingsOpen(true)}
+            onOpenKeyPanel={() => setKeyPanelExpanded(true)}
           />
         </div>
       )}

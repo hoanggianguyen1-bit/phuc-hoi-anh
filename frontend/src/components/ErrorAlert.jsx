@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-export default function ErrorAlert({ error, onClose, onRetry, onOpenSettings }) {
+export default function ErrorAlert({ error, onClose, onRetry, onOpenSettings, onOpenKeyPanel }) {
   const [showDetails, setShowDetails] = useState(false);
 
   if (!error) return null;
@@ -49,6 +49,14 @@ export default function ErrorAlert({ error, onClose, onRetry, onOpenSettings }) 
                 className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-[11px] transition"
               >
                 ↻ Thử lại
+              </button>
+            )}
+            {error.action === 'open-key-panel' && onOpenKeyPanel && (
+              <button
+                onClick={onOpenKeyPanel}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-[11px] transition"
+              >
+                🔑 Thay API Key ngay
               </button>
             )}
             {error.action === 'open-settings' && onOpenSettings && (

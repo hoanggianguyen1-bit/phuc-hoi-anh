@@ -123,13 +123,20 @@ export function classifyGeminiHttpError(status, rawMessage = '', model = '') {
   }
 
   if (status === 429 || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource_exhausted')) {
+    const isFreeZero = lower.includes('free_tier') && lower.includes('limit: 0');
     return new AppError({
       statusCode: 429,
-      code: 'GEMINI_QUOTA_EXCEEDED',
-      category: 'system',
-      title: 'Vượt giới hạn lượt gọi Gemini AI',
-      message: 'API Key đã chạm ngưỡng giới hạn tần suất (Rate Limit) hoặc hết hạn mức miễn phí tạm thời.',
-      suggestion: 'Đợi khoảng 30–60 giây rồi thử lại, hoặc nhập API Key khác trong mục ⚙️ Cấu hình.',
+      code: isFreeZero ? 'GEMINI_FREE_TIER_BLOCKED' : 'GEMINI_QUOTA_EXCEEDED',
+      category: isFreeZero ? 'user' : 'system',
+      title: isFreeZero
+        ? 'API Key đang ở Free Tier (limit: 0 cho model ảnh)'
+        : 'API Key đã chạm giới hạn Quota (HTTP 429)',
+      message: isFreeZero
+        ? `Google AI Studio khóa tạo ảnh (limit: 0) trên Free Tier cho model "${model}".`
+        : 'API Key đã vượt giới hạn số lượt gọi trong phút hoặc trong ngày.',
+      suggestion: isFreeZero
+        ? 'Bật Billing cho API Key này hoặc dán ngay một API Key đã bật Billing vào ô "🔑 Quản lý API Key" trên màn hình.'
+        : 'Dán API Key dự phòng vào ô "🔑 Quản lý API Key" trên web để chạy tiếp ngay, hoặc đợi hết thời gian đếm ngược.',
       details: rawMessage,
     });
   }

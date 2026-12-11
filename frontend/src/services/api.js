@@ -140,17 +140,23 @@ async function request(path, options = {}, { timeoutMs = 30000, externalSignal =
   const data = await res.json();
   if (!res.ok || data?.ok === false) {
     const code = data?.code || `HTTP_${res.status}`;
-    const needsSettings = ['GEMINI_KEY_MISSING', 'GEMINI_KEY_INVALID', 'GEMINI_MODEL_NOT_FOUND'].includes(code);
+    const needsKeySwap = [
+      'GEMINI_KEY_MISSING',
+      'GEMINI_KEY_INVALID',
+      'GEMINI_FREE_TIER_BLOCKED',
+      'GEMINI_QUOTA_EXCEEDED',
+    ].includes(code);
+    const needsSettings = ['GEMINI_MODEL_NOT_FOUND'].includes(code);
     throw new AppClientError({
       category: data?.category || (res.status >= 400 && res.status < 500 && res.status !== 429 ? 'user' : 'system'),
       code,
       status: data?.status || res.status,
       title: data?.title || `Lỗi từ máy chủ (HTTP ${res.status})`,
       message: data?.error || `Yêu cầu thất bại với mã trạng thái HTTP ${res.status}.`,
-      suggestion: data?.suggestion || 'Vui lòng thử lại hoặc kiểm tra mục ⚙️ Cấu hình.',
+      suggestion: data?.suggestion || 'Vui lòng thử lại hoặc kiểm tra mục 🔑 Quản lý API Key.',
       details: data?.details || null,
       retryable: res.status >= 500 || res.status === 429,
-      action: needsSettings ? 'open-settings' : null,
+      action: needsKeySwap ? 'open-key-panel' : needsSettings ? 'open-settings' : null,
     });
   }
 
@@ -197,6 +203,41 @@ export function deleteJobApi(id) {
   return request(
     `/api/jobs/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
+    { timeoutMs: 20000 }
+  );
+}
+
+export function fetchApiUsageApi(customConfig) {
+  return request(
+    '/api/ai/usage',
+    { method: 'GET', headers: buildHeaders(customConfig) },
+    { timeoutMs: 20000 }
+  );
+}
+
+export function checkApiKeyApi(customConfig) {
+  return request(
+    '/api/ai/check-key',
+    {
+      method: 'POST',
+      headers: buildHeaders(customConfig),
+      body: JSON.stringify({
+        apiKey: customConfig?.apiKey || '',
+        imageModel: customConfig?.imageModel || '',
+      }),
+    },
+    { timeoutMs: 25000 }
+  );
+}
+
+export function updateUsageLimitApi(dailyLimitHint, customConfig) {
+  return request(
+    '/api/ai/usage-limit',
+    {
+      method: 'PATCH',
+      headers: buildHeaders(customConfig),
+      body: JSON.stringify({ dailyLimitHint }),
+    },
     { timeoutMs: 20000 }
   );
 }
